@@ -128,3 +128,5 @@ th{color:var(--text); background: rgba(0,0,0,.18)}
 .matchitem.done{opacity:.55; cursor:not-allowed}
 .kpi{display:flex; gap:10px; flex-wrap:wrap; margin-top:10px}
 .kpi .pill{color:rgba(232,239,255,.9)}
+
+.blank.sel{outline:2px solid rgba(96,165,250,.55)}

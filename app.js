@@ -5,6 +5,44 @@ const STATS_KEY = "arena_filo_stats_v1";
 const STATE_KEY = "arena_filo_state_v1"; // progreso cronológico
 const SESSION_KEY = "arena_filo_session_v1"; // sesión actual (bloque o examen final)
 
+
+function playFeedbackSound(kind){
+  // kind: "ok" | "bad"
+  try{
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = "sine";
+
+    // Different two-tone motifs (short, not annoying)
+    if(kind === "ok"){
+      o.frequency.setValueAtTime(660, now);
+      o.frequency.setValueAtTime(880, now + 0.07);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(now); o.stop(now + 0.17);
+    }else{
+      o.frequency.setValueAtTime(220, now);
+      o.frequency.setValueAtTime(165, now + 0.08);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(now); o.stop(now + 0.19);
+    }
+
+    // Clean up (mobile-friendly)
+    setTimeout(()=>{ try{ ctx.close(); }catch(e){} }, 350);
+  }catch(e){
+    // If audio blocked, just ignore.
+  }
+}
+
 function el(tag, attrs={}, children=[]){
   const e = document.createElement(tag);
   for(const [k,v] of Object.entries(attrs)){
@@ -236,6 +274,7 @@ function renderMC(q, sess, body){
     const displayIdx = Number(checked.value);
     const chosenOrigIdx = item.meta.order[displayIdx];
     const ok = chosenOrigIdx === q.correcta;
+    playFeedbackSound(ok ? "ok" : "bad");
 
     item.ok = ok;
     item.answer = displayIdx;
@@ -246,7 +285,7 @@ function renderMC(q, sess, body){
     fb.appendChild(el("div",{class:"pill",style:`border-color:${ok?"rgba(74,222,128,.4)":"rgba(251,113,133,.4)"};color:${ok?"#bff7d0":"#ffd0d7"}`},[
       ok ? "✅ Correcto" : `❌ Incorrecto · Correcta: ${q.opciones[q.correcta]}`
     ]));
-    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[q.exp || ""]));
+    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[ (ok ? "✔️ Por qué es correcta: " : "📌 Qué aprender aquí: ") + (q.exp || "") ]));
     btn.disabled = true;
   };
 
@@ -260,22 +299,35 @@ function renderCloze(q, sess, body){
   if(!item.meta.filled) item.meta.filled = Array(q.blanks.length).fill(null);
   if(!item.meta.used) item.meta.used = {};
   if(item.meta.selected===undefined) item.meta.selected = null;
+  if(item.meta.activeBlank===undefined) item.meta.activeBlank = null;
 
   const parts = q.texto.split("________");
   const line = el("div",{class:"note",style:"font-size:14px;color:rgba(232,239,255,.92); margin-top:8px; line-height:1.55"},[]);
   for(let i=0;i<parts.length;i++){
     line.appendChild(document.createTextNode(parts[i]));
     if(i < q.blanks.length){
-      const b = el("span",{class:"blank"+(item.meta.filled[i]?" filled":""), "data-idx":String(i)},[
+      const b = el("span",{class:"blank"+(item.meta.filled[i]?" filled":"") + (item.meta.activeBlank===i ? " sel":""), "data-idx":String(i)},[
         item.meta.filled[i] ? item.meta.filled[i] : "________"
       ]);
       b.onclick = ()=>{
-        if(item.meta.selected===null) return;
+        // Allow either order:
+        // A) select word -> tap blank
+        // B) tap blank -> select word
         if(item.meta.filled[i]) return;
-        const w = item.meta.selected;
-        item.meta.filled[i] = w;
-        item.meta.used[w] = true;
-        item.meta.selected = null;
+
+        if(item.meta.selected!==null){
+          const w = item.meta.selected;
+          item.meta.filled[i] = w;
+          item.meta.used[w] = true;
+          item.meta.selected = null;
+          item.meta.activeBlank = null;
+          setSession(sess);
+          renderQuestion();
+          return;
+        }
+
+        // No word selected yet: mark this blank as the target
+        item.meta.activeBlank = (item.meta.activeBlank===i) ? null : i;
         setSession(sess);
         renderQuestion();
       };
@@ -289,6 +341,24 @@ function renderCloze(q, sess, body){
     const chip = el("span",{class:cls},[w]);
     chip.onclick = ()=>{
       if(used) return;
+
+      // If user tapped a blank first, fill it immediately
+      if(item.meta.activeBlank!==null){
+        const i = item.meta.activeBlank;
+        if(!item.meta.filled[i]){
+          item.meta.filled[i] = w;
+          item.meta.used[w] = true;
+          item.meta.activeBlank = null;
+          item.meta.selected = null;
+          setSession(sess);
+          renderQuestion();
+          return;
+        }else{
+          item.meta.activeBlank = null;
+        }
+      }
+
+      // Otherwise, just select the word
       item.meta.selected = (item.meta.selected===w) ? null : w;
       setSession(sess);
       renderQuestion();
@@ -318,6 +388,7 @@ function renderCloze(q, sess, body){
         wrong.push({i, correct: ans, got: item.meta.filled[i]});
       }
     }
+    playFeedbackSound(okAll ? "ok" : "bad");
     item.ok = okAll;
     item.answer = item.meta.filled.slice();
     setSession(sess);
@@ -332,12 +403,13 @@ function renderCloze(q, sess, body){
         "Correcciones:\n" + wrong.map(w=>`• Hueco ${w.i+1}: era "${w.correct}" (pusiste "${w.got}")`).join("\n")
       ]));
     }
-    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[q.exp || ""]));
+    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[ (ok ? "✔️ Por qué es correcta: " : "📌 Qué aprender aquí: ") + (q.exp || "") ]));
     btnCheck.disabled = true;
   };
 
   body.innerHTML = "";
   body.appendChild(el("p",{class:"q"},["Completa la respuesta modelo (rellena los huecos):"]));
+  body.appendChild(el("div",{class:"note"},["Cómo se responde:\n1) Toca una palabra del banco (se ilumina).\n2) Toca el hueco donde quieres ponerla.\n(Truco: también puedes tocar primero el hueco y luego la palabra).\n3) Repite hasta completar."]));
   body.appendChild(line);
   body.appendChild(bank);
   body.appendChild(el("div",{class:"row",style:"margin-top:10px"},[btnCheck, btnReset]));
@@ -403,6 +475,8 @@ function renderMatch(q, sess, body){
   btnCheck.onclick = ()=>{
     const doneCount = Object.keys(item.meta.map).length;
     const okAll = doneCount === q.pairs.length;
+    playFeedbackSound(okAll ? "ok" : "bad");
+    playFeedbackSound(okAll ? "ok" : "bad");
     item.ok = okAll;
     item.answer = item.meta.map;
     setSession(sess);
@@ -412,13 +486,13 @@ function renderMatch(q, sess, body){
     fb.appendChild(el("div",{class:"pill",style:`border-color:${okAll?"rgba(74,222,128,.4)":"rgba(251,113,133,.4)"};color:${okAll?"#bff7d0":"#ffd0d7"}`},[
       okAll ? "✅ Todo emparejado" : `⚠️ Te faltan ${q.pairs.length-doneCount} emparejamientos`
     ]));
-    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[q.exp || ""]));
+    fb.appendChild(el("div",{class:"note",style:"margin-top:8px"},[ (ok ? "✔️ Por qué es correcta: " : "📌 Qué aprender aquí: ") + (q.exp || "") ]));
     btnCheck.disabled = true;
   };
 
   body.innerHTML = "";
   body.appendChild(el("p",{class:"q"},["Empareja (toca izquierda → luego derecha):"]));
-  body.appendChild(el("div",{class:"note"},["Consejo: si fallas, vuelve a elegir el concepto de la izquierda y prueba otro autor/definición."]));
+  body.appendChild(el("div",{class:"note"},["Cómo se responde: toca un concepto (columna izquierda) y luego su pareja (columna derecha).\nConsejo: si fallas, vuelve a elegir el concepto de la izquierda y prueba otro autor/definición."]));
   body.appendChild(grid);
   body.appendChild(el("div",{class:"row",style:"margin-top:10px"},[btnCheck]));
   body.appendChild(fb);
@@ -426,7 +500,7 @@ function renderMatch(q, sess, body){
 
 function renderOpen(q, sess, body){
   const item = sess.items[sess.idx];
-  const ta = el("textarea",{placeholder:"Escribe tu respuesta (6–10 líneas). Consejo: explícalo en voz alta antes de mirar el modelo."},[]);
+  const ta = el("textarea",{placeholder:"Escribe tu respuesta (6–10 líneas).\nPaso rápido: 1) Explica en voz alta 90s. 2) Escribe. 3) Compara con el modelo."},[]);
   const guide = el("div",{style:"margin-top:10px"},[
     el("div",{class:"small"},["Guía / respuesta modelo (para comparar):"]),
     el("div",{class:"card",style:"background:rgba(0,0,0,.10);margin-top:8px"},[
@@ -454,8 +528,8 @@ function renderOpen(q, sess, body){
 
   const got = el("button",{class:"btn good"},["✅ Me salió"]);
   const nogo = el("button",{class:"btn bad"},["❌ No todavía"]);
-  got.onclick = ()=>{ item.ok = true; item.answer = ta.value || ""; setSession(sess); updateStats(q.id, true); alert("Guardado ✅"); };
-  nogo.onclick = ()=>{ item.ok = false; item.answer = ta.value || ""; setSession(sess); updateStats(q.id, false); alert("Guardado ✅"); };
+  got.onclick = ()=>{ playFeedbackSound("ok"); item.ok = true; item.answer = ta.value || ""; setSession(sess); updateStats(q.id, true); alert("Guardado ✅"); };
+  nogo.onclick = ()=>{ playFeedbackSound("bad"); item.ok = false; item.answer = ta.value || ""; setSession(sess); updateStats(q.id, false); alert("Guardado ✅"); };
 
   body.appendChild(timer);
   body.appendChild(ta);
